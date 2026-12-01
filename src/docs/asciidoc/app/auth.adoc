@@ -29,6 +29,9 @@ include::{snippets}/auth/login/response-fields.adoc[]
 * `EMAIL_VERIFICATION_REQUIRED`: 아래 이메일 인증번호 발송과 이메일 인증 완료 API를 순서대로 호출합니다.
 * `SUPPORT_REQUIRED`: 계정을 안전하게 특정할 수 없는 상태입니다. 서비스 토큰은 반환되지 않으며 고객센터 또는 문의 채널로 안내합니다.
 
+신규 Apple 사용자는 Apple이 제공한 이메일로 즉시 가입하며 `AUTHENTICATED`를 반환합니다.
+`EMAIL_VERIFICATION_REQUIRED`는 등록되지 않은 Google 또는 Kakao 식별자의 계정 복구에만 사용합니다.
+
 === Request
 
 include::{snippets}/auth/social-login-v2/http-request.adoc[]
