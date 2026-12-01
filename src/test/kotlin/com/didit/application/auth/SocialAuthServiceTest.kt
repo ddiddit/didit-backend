@@ -19,6 +19,7 @@ import com.didit.domain.auth.Provider
 import com.didit.domain.auth.SocialCredentialType
 import com.didit.domain.auth.SocialIdentity
 import com.didit.domain.auth.SocialLoginSession
+import com.didit.domain.auth.User
 import com.didit.support.UserFixture
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -154,7 +155,7 @@ class SocialAuthServiceTest {
     }
 
     @Test
-    fun `신규 Apple 로그인은 이메일 인증 세션에 탈퇴용 토큰을 보관한다`() {
+    fun `신규 Apple 로그인은 이메일 인증 없이 가입하고 탈퇴용 토큰을 보관한다`() {
         whenever(identityRepository.findByProviderAndProviderId(Provider.APPLE, "existing-apple-sub")).thenReturn(null)
         whenever(userRepository.findByProviderAndProviderId(Provider.APPLE, "existing-apple-sub")).thenReturn(null)
         whenever(appleTokenClient.exchangeNativeAuthorizationCode("id-token", "authorization-code"))
@@ -166,18 +167,30 @@ class SocialAuthServiceTest {
                 ),
             )
         whenever(appleTokenProtector.protect("apple-refresh-token")).thenReturn("encrypted-refresh-token")
-        whenever(sessionRepository.save(any())).thenAnswer { it.arguments[0] }
+        whenever(userRepository.save(any())).thenAnswer { it.arguments[0] }
+        whenever(loginCompletionService.complete(any(), any(), any())).thenReturn(tokenResponse(isNewUser = true))
 
-        service.login(loginCommand(Provider.APPLE, SocialCredentialType.ID_TOKEN, "id-token", "authorization-code"))
+        val result = service.login(loginCommand(Provider.APPLE, SocialCredentialType.ID_TOKEN, "id-token", "authorization-code"))
 
-        val sessionCaptor = argumentCaptor<SocialLoginSession>()
-        verify(sessionRepository).save(sessionCaptor.capture())
-        assertThat(sessionCaptor.firstValue.appleTokenClientId).isEqualTo("com.swyp.didit")
-        assertThat(sessionCaptor.firstValue.appleRefreshToken).isEqualTo("encrypted-refresh-token")
+        assertThat(result.status).isEqualTo(SocialLoginStatus.AUTHENTICATED)
+        assertThat(result.token?.isNewUser).isTrue()
+
+        val userCaptor = argumentCaptor<User>()
+        verify(userRepository).save(userCaptor.capture())
+        assertThat(userCaptor.firstValue.email).isEqualTo("relay@privaterelay.appleid.com")
+
+        val identityCaptor = argumentCaptor<SocialIdentity>()
+        verify(identityRepository).save(identityCaptor.capture())
+        assertThat(identityCaptor.firstValue.userId).isEqualTo(userCaptor.firstValue.id)
+        assertThat(identityCaptor.firstValue.appleTokenClientId).isEqualTo("com.swyp.didit")
+        assertThat(identityCaptor.firstValue.appleRefreshToken).isEqualTo("encrypted-refresh-token")
+
+        verify(sessionRepository, never()).save(any())
+        verify(userRepository, never()).findAllActiveByNormalizedEmail(any())
     }
 
     @Test
-    fun `Apple 웹 로그인도 이메일 인증 세션에 탈퇴용 토큰을 보관한다`() {
+    fun `신규 Apple 웹 로그인도 이메일 인증 없이 가입하고 탈퇴용 토큰을 보관한다`() {
         whenever(identityRepository.findByProviderAndProviderId(Provider.APPLE, "existing-apple-sub")).thenReturn(null)
         whenever(userRepository.findByProviderAndProviderId(Provider.APPLE, "existing-apple-sub")).thenReturn(null)
         whenever(
@@ -194,23 +207,36 @@ class SocialAuthServiceTest {
             ),
         )
         whenever(appleTokenProtector.protect("apple-web-refresh-token")).thenReturn("encrypted-web-refresh-token")
-        whenever(sessionRepository.save(any())).thenAnswer { it.arguments[0] }
+        whenever(userRepository.save(any())).thenAnswer { it.arguments[0] }
+        whenever(loginCompletionService.complete(any(), any(), any())).thenReturn(tokenResponse(isNewUser = true))
 
-        service.login(
-            SocialLoginCommand(
-                provider = Provider.APPLE,
-                credentialType = SocialCredentialType.AUTHORIZATION_CODE,
-                credential = "authorization-code",
-                redirectUri = "https://app.didit.io.kr/auth/apple/callback",
-                nonce = "expected-nonce",
-            ),
-        )
+        val result =
+            service.login(
+                SocialLoginCommand(
+                    provider = Provider.APPLE,
+                    credentialType = SocialCredentialType.AUTHORIZATION_CODE,
+                    credential = "authorization-code",
+                    redirectUri = "https://app.didit.io.kr/auth/apple/callback",
+                    nonce = "expected-nonce",
+                ),
+            )
 
         assertThat(loginEvents).containsExactly("transaction")
-        val sessionCaptor = argumentCaptor<SocialLoginSession>()
-        verify(sessionRepository).save(sessionCaptor.capture())
-        assertThat(sessionCaptor.firstValue.appleTokenClientId).isEqualTo("web-client-id")
-        assertThat(sessionCaptor.firstValue.appleRefreshToken).isEqualTo("encrypted-web-refresh-token")
+        assertThat(result.status).isEqualTo(SocialLoginStatus.AUTHENTICATED)
+        assertThat(result.token?.isNewUser).isTrue()
+
+        val userCaptor = argumentCaptor<User>()
+        verify(userRepository).save(userCaptor.capture())
+        assertThat(userCaptor.firstValue.email).isEqualTo("relay@privaterelay.appleid.com")
+
+        val identityCaptor = argumentCaptor<SocialIdentity>()
+        verify(identityRepository).save(identityCaptor.capture())
+        assertThat(identityCaptor.firstValue.userId).isEqualTo(userCaptor.firstValue.id)
+        assertThat(identityCaptor.firstValue.appleTokenClientId).isEqualTo("web-client-id")
+        assertThat(identityCaptor.firstValue.appleRefreshToken).isEqualTo("encrypted-web-refresh-token")
+
+        verify(sessionRepository, never()).save(any())
+        verify(userRepository, never()).findAllActiveByNormalizedEmail(any())
     }
 
     @Test
