@@ -82,6 +82,16 @@ class SocialAuthService(
                 return@execute authenticated(user, provider, false)
             }
 
+            if (provider == Provider.APPLE) {
+                return@execute registerAndAuthenticate(
+                    provider = provider,
+                    providerId = userInfo.providerId,
+                    email = userInfo.email?.trim()?.lowercase(),
+                    appleRefreshToken = appleToken?.refreshToken,
+                    appleTokenClientId = appleToken?.clientId,
+                )
+            }
+
             val rawSessionToken = SocialTokenCodec.generate()
             sessionRepository.save(
                 SocialLoginSession(
@@ -194,18 +204,42 @@ class SocialAuthService(
             return authenticated(user, session.provider, false)
         }
 
+        return registerAndAuthenticate(
+            provider = session.provider,
+            providerId = session.providerId,
+            email = normalizedEmail,
+            appleRefreshToken = session.appleRefreshToken,
+            appleTokenClientId = session.appleTokenClientId,
+        )
+    }
+
+    private fun registerAndAuthenticate(
+        provider: Provider,
+        providerId: String,
+        email: String?,
+        appleRefreshToken: String?,
+        appleTokenClientId: String?,
+    ): SocialLoginResult {
         val newUser =
             userRepository.save(
                 User.register(
                     UserRegisterRequest(
-                        provider = session.provider,
-                        providerId = session.providerId,
-                        email = normalizedEmail,
+                        provider = provider,
+                        providerId = providerId,
+                        email = email,
                     ),
                 ),
             )
-        identityRepository.save(identityFromSession(newUser.id, session))
-        return authenticated(newUser, session.provider, true)
+        identityRepository.save(
+            SocialIdentity.create(
+                userId = newUser.id,
+                provider = provider,
+                providerId = providerId,
+                appleRefreshToken = appleRefreshToken,
+                appleTokenClientId = appleTokenClientId,
+            ),
+        )
+        return authenticated(newUser, provider, true)
     }
 
     private fun saveAppleToken(
