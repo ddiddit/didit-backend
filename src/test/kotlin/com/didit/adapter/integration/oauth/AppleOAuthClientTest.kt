@@ -12,6 +12,7 @@ import org.springframework.http.HttpMethod
 import org.springframework.http.MediaType
 import org.springframework.test.web.client.MockRestServiceServer
 import org.springframework.test.web.client.match.MockRestRequestMatchers.content
+import org.springframework.test.web.client.match.MockRestRequestMatchers.header
 import org.springframework.test.web.client.match.MockRestRequestMatchers.method
 import org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo
 import org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess
@@ -202,6 +203,41 @@ class AppleOAuthClientTest {
         server.verify()
     }
 
+    @Test
+    fun `기존 Apple 사용자의 이전 ID를 대상 팀용으로 생성한다`() {
+        val builder = RestClient.builder()
+        val server = MockRestServiceServer.bindTo(builder).build()
+        server
+            .expect(requestTo(TOKEN_URL))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(content().string(containsString("grant_type=client_credentials")))
+            .andExpect(content().string(containsString("scope=user.migration")))
+            .andExpect(content().string(containsString("client_id=ios-bundle-id")))
+            .andExpect(content().string(containsString("client_secret=")))
+            .andRespond(
+                withSuccess(
+                    """{"access_token":"migration-access-token","token_type":"Bearer","expires_in":3600}""",
+                    MediaType.APPLICATION_JSON,
+                ),
+            )
+        server
+            .expect(requestTo(MIGRATION_INFO_URL))
+            .andExpect(method(HttpMethod.POST))
+            .andExpect(header("Authorization", "Bearer migration-access-token"))
+            .andExpect(content().string(containsString("sub=existing-apple-user")))
+            .andExpect(content().string(containsString("target=TLHTCVNS92")))
+            .andExpect(content().string(containsString("client_id=ios-bundle-id")))
+            .andExpect(content().string(containsString("client_secret=")))
+            .andRespond(withSuccess("""{"transfer_sub":"apple-transfer-id"}""", MediaType.APPLICATION_JSON))
+        val client = client(builder)
+
+        val accessToken = client.issueMigrationAccessToken("ios-bundle-id")
+        val transferId = client.generateTransferId(accessToken, "ios-bundle-id", "existing-apple-user", "TLHTCVNS92")
+
+        assertThat(transferId).isEqualTo("apple-transfer-id")
+        server.verify()
+    }
+
     private fun clientWithAppleKey(
         codeExchangeToken: String? = null,
         codeExchangeRefreshToken: String? = null,
@@ -252,6 +288,7 @@ class AppleOAuthClientTest {
         privateKeyPemBase64 = privateKeyPemBase64(),
         allowedRedirectUrisConfig = "https://app.didit.io.kr",
         revokeUrl = REVOKE_URL,
+        migrationInfoUrl = MIGRATION_INFO_URL,
     )
 
     private fun expectAppleKey(server: MockRestServiceServer) {
@@ -301,5 +338,6 @@ class AppleOAuthClientTest {
         private const val JWKS_URL = "https://appleid.apple.com/auth/keys"
         private const val TOKEN_URL = "https://appleid.apple.com/auth/token"
         private const val REVOKE_URL = "https://appleid.apple.com/auth/revoke"
+        private const val MIGRATION_INFO_URL = "https://appleid.apple.com/auth/usermigrationinfo"
     }
 }
