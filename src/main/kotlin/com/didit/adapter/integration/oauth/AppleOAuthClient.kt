@@ -6,6 +6,7 @@ import com.didit.application.auth.exception.InvalidSocialCredentialTypeException
 import com.didit.application.auth.exception.InvalidSocialRedirectUriException
 import com.didit.application.auth.exception.OAuthUserInfoFailedException
 import com.didit.application.auth.required.AppleTokenClient
+import com.didit.application.auth.required.AppleUserMigrationClient
 import com.didit.application.auth.required.OAuthClient
 import com.didit.domain.auth.SocialCredentialType
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -43,10 +44,14 @@ class AppleOAuthClient(
     @Value("\${oauth.apple.key-id:}") private val keyId: String = "",
     @Value("\${oauth.apple.private-key-pem-base64:}") private val privateKeyPemBase64: String = "",
     @Value("\${oauth.apple.allowed-redirect-uris:}") allowedRedirectUrisConfig: String = "",
+    @Value("\${oauth.apple.migration-info-url:https://appleid.apple.com/auth/usermigrationinfo}")
+    private val migrationInfoUrl: String = "https://appleid.apple.com/auth/usermigrationinfo",
 ) : OAuthClient,
-    AppleTokenClient {
+    AppleTokenClient,
+    AppleUserMigrationClient {
     private val allowedClientIds = parseAllowList(allowedClientIdsConfig)
     private val nativeClientIds = parseAllowList(nativeClientIdsConfig)
+    private val tokenClientIds = allowedClientIds + nativeClientIds
     private val allowedRedirectUris = parseAllowList(allowedRedirectUrisConfig)
     private val clientSecretPrivateKey: PrivateKey by lazy(::parseClientSecretPrivateKey)
 
@@ -84,7 +89,7 @@ class AppleOAuthClient(
         tokenClientId: String,
         refreshToken: String,
     ) {
-        if (tokenClientId !in allowedClientIds + nativeClientIds || refreshToken.isBlank()) throw OAuthUserInfoFailedException()
+        if (tokenClientId !in tokenClientIds || refreshToken.isBlank()) throw OAuthUserInfoFailedException()
         runCatching {
             val form =
                 LinkedMultiValueMap<String, String>().apply {
@@ -101,6 +106,28 @@ class AppleOAuthClient(
                 .retrieve()
                 .toBodilessEntity()
         }.getOrElse { throw OAuthUserInfoFailedException() }
+    }
+
+    override fun issueMigrationAccessToken(clientId: String): String {
+        if (clientId !in tokenClientIds) throw OAuthUserInfoFailedException()
+        return requestMigrationAccessToken(clientId, createClientSecret(clientId))
+    }
+
+    override fun generateTransferId(
+        accessToken: String,
+        clientId: String,
+        sourceProviderId: String,
+        targetTeamId: String,
+    ): String {
+        if (accessToken.isBlank() ||
+            clientId !in tokenClientIds ||
+            sourceProviderId.isBlank() ||
+            targetTeamId.isBlank()
+        ) {
+            throw OAuthUserInfoFailedException()
+        }
+        val clientSecret = createClientSecret(clientId)
+        return requestTransferId(accessToken, clientId, clientSecret, sourceProviderId, targetTeamId)
     }
 
     override fun getUserInfo(
@@ -185,7 +212,7 @@ class AppleOAuthClient(
         tokenClientId: String,
         redirectUri: String?,
     ): AppleTokenResponse {
-        if (code.isBlank() || tokenClientId !in allowedClientIds + nativeClientIds) throw OAuthUserInfoFailedException()
+        if (code.isBlank() || tokenClientId !in tokenClientIds) throw OAuthUserInfoFailedException()
         return runCatching {
             val form =
                 LinkedMultiValueMap<String, String>().apply {
@@ -224,6 +251,56 @@ class AppleOAuthClient(
             .signWith(clientSecretPrivateKey, Jwts.SIG.ES256)
             .compact()
     }
+
+    private fun requestMigrationAccessToken(
+        clientId: String,
+        clientSecret: String,
+    ): String =
+        runCatching {
+            val form =
+                LinkedMultiValueMap<String, String>().apply {
+                    add("grant_type", "client_credentials")
+                    add("scope", "user.migration")
+                    add("client_id", clientId)
+                    add("client_secret", clientSecret)
+                }
+            restClient
+                .post()
+                .uri(tokenUrl)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve()
+                .body<AppleMigrationTokenResponse>()
+                ?.accessToken
+                ?.takeIf(String::isNotBlank)
+        }.getOrNull() ?: throw OAuthUserInfoFailedException()
+
+    private fun requestTransferId(
+        accessToken: String,
+        clientId: String,
+        clientSecret: String,
+        sourceProviderId: String,
+        targetTeamId: String,
+    ): String =
+        runCatching {
+            val form =
+                LinkedMultiValueMap<String, String>().apply {
+                    add("sub", sourceProviderId)
+                    add("target", targetTeamId)
+                    add("client_id", clientId)
+                    add("client_secret", clientSecret)
+                }
+            restClient
+                .post()
+                .uri(migrationInfoUrl)
+                .headers { it.setBearerAuth(accessToken) }
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .retrieve()
+                .body<AppleUserMigrationResponse>()
+                ?.transferId
+                ?.takeIf(String::isNotBlank)
+        }.getOrNull() ?: throw OAuthUserInfoFailedException()
 
     private fun parseClientSecretPrivateKey(): PrivateKey {
         val pem = String(Base64.getDecoder().decode(privateKeyPemBase64), StandardCharsets.UTF_8)
@@ -266,6 +343,14 @@ class AppleOAuthClient(
     private data class AppleTokenResponse(
         @param:JsonProperty("id_token") val idToken: String,
         @param:JsonProperty("refresh_token") val refreshToken: String? = null,
+    )
+
+    private data class AppleMigrationTokenResponse(
+        @param:JsonProperty("access_token") val accessToken: String,
+    )
+
+    private data class AppleUserMigrationResponse(
+        @param:JsonProperty("transfer_sub") val transferId: String,
     )
 
     private data class VerifiedAppleIdentity(
